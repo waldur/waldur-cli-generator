@@ -188,8 +188,8 @@ about = "Manage OpenStack resources"
     exclude = ["create", "update"]
     [group.resource.actions]
     # attach_to_port pairs with detach_from_port, so a floating IP can be
-    # moved from one instance's port to another's. set_erred is an
-    # admin-only state override and update_description has no user yet.
+    # moved from one instance's port to another's. set_erred is a
+    # staff-only state override; update_description isn't needed yet.
     exclude = ["pull", "set_erred", "update_description"]
 
   # No PUT/PATCH: a router is changed only through its actions (interfaces,
