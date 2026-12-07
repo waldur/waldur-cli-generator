@@ -167,6 +167,10 @@ struct EmittedVerb {
     /// at all, or (as of the schema-validated-request-body change) returns
     /// its own fully-formed error instead of needing a wrapper.
     needs_context: bool,
+    /// A `needs_api` match arm for a verb that can run without the API:
+    /// one with `--generate-skeleton`, which only prints a template. Empty
+    /// for every verb that always talks to the API.
+    offline_arm: TokenStream,
 }
 
 /// The positional path-param field every non-collection-level verb's Args
@@ -458,7 +462,7 @@ fn emit_list_verb(
         }
     };
 
-    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context: false })
+    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context: false, offline_arm: quote! {} })
 }
 
 fn emit_get_verb(
@@ -536,7 +540,7 @@ fn emit_get_verb(
         }
     };
 
-    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context })
+    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context, offline_arm: quote! {} })
 }
 
 /// Shared by `create` and `update` -- their Args structs, skeleton/schema
@@ -661,7 +665,8 @@ fn emit_body_verb(
         }
     };
 
-    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context })
+    let offline_arm = quote! { #resource_enum_ident::#variant_ident(args) => args.generate_skeleton.is_none(), };
+    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context, offline_arm })
 }
 
 fn emit_delete_verb(
@@ -854,7 +859,8 @@ fn emit_order_verbs(
         }
     };
 
-    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context: false })
+    let offline_arm = quote! { #resource_enum_ident::Provision(args) => args.generate_skeleton.is_none(), };
+    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context: false, offline_arm })
 }
 
 /// `wait`: generic polling for any resource with a `get` -- Waldur's API
@@ -923,7 +929,7 @@ fn emit_wait_verb(
         }
     };
 
-    Ok(EmittedVerb { variant, arm, args_struct, consts: quote! {}, needs_context: false })
+    Ok(EmittedVerb { variant, arm, args_struct, consts: quote! {}, needs_context: false, offline_arm: quote! {} })
 }
 
 /// Turns a schema action name like `approve_by_consumer` into a natural
@@ -1098,7 +1104,12 @@ fn emit_action_verb(
 
     // body_path_stmts' uuid unwrap is a `.context(...)`.
     let needs_context = has_body && op.path_param.is_some();
-    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context })
+    let offline_arm = if has_body {
+        quote! { #resource_enum_ident::#variant_ident(args) => args.generate_skeleton.is_none(), }
+    } else {
+        quote! {}
+    };
+    Ok(EmittedVerb { variant, arm, args_struct, consts, needs_context, offline_arm })
 }
 
 /// One resource's generated file: Args structs + Command enum + run().
@@ -1240,6 +1251,19 @@ fn generate_resource_module(
     let args_structs = emitted.iter().map(|e| &e.args_struct);
     let extra_consts = emitted.iter().map(|e| &e.consts);
     let uses_context = emitted.iter().any(|e| e.needs_context);
+    // `needs_api`: whether the selected verb talks to the API, so main.rs can
+    // skip resolving credentials for one that only prints a template.
+    let offline_arms: Vec<&TokenStream> = emitted.iter().map(|e| &e.offline_arm).filter(|a| !a.is_empty()).collect();
+    let needs_api_body = if offline_arms.is_empty() {
+        quote! { true }
+    } else {
+        quote! {
+            match self {
+                #(#offline_arms)*
+                _ => true,
+            }
+        }
+    };
 
     let about = &resource.about;
     let columns_len = columns.len();
@@ -1267,6 +1291,15 @@ fn generate_resource_module(
         }
 
         #(#args_structs)*
+
+        impl #resource_enum_ident {
+            /// Whether this command talks to the API. `false` only for
+            /// `--generate-skeleton`, which prints a template and needs no
+            /// API URL or token.
+            pub fn needs_api(&self) -> bool {
+                #needs_api_body
+            }
+        }
 
         pub async fn run(
             base_url: &str,
@@ -1372,6 +1405,7 @@ pub fn generate_all(
 fn generate_cli_file(manifest: &Manifest) -> Result<String> {
     let mut group_variants = Vec::new();
     let mut group_arms = Vec::new();
+    let mut group_needs_api_arms = Vec::new();
 
     for group in &manifest.group {
         let group_pascal = pascal_case(&group.name);
@@ -1382,6 +1416,7 @@ fn generate_cli_file(manifest: &Manifest) -> Result<String> {
 
         let mut resource_variants = Vec::new();
         let mut resource_arms = Vec::new();
+        let mut resource_needs_api_arms = Vec::new();
         for resource in &group.resource {
             let resource_pascal = pascal_case(&resource.name);
             let resource_mod = snake_ident(&resource.name);
@@ -1400,6 +1435,9 @@ fn generate_cli_file(manifest: &Manifest) -> Result<String> {
                     crate::commands::#group_mod::#resource_mod::run(base_url, token, project, dry_run, cmd, format).await
                 }
             });
+            resource_needs_api_arms.push(quote! {
+                #group_enum_ident::#resource_variant_ident(cmd) => cmd.needs_api(),
+            });
         }
 
         group_variants.push(quote! {
@@ -1413,6 +1451,11 @@ fn generate_cli_file(manifest: &Manifest) -> Result<String> {
             GroupCommand::#group_variant_ident(cmd) => match cmd {
                 #(#resource_arms)*
             }
+        });
+        group_needs_api_arms.push(quote! {
+            GroupCommand::#group_variant_ident(cmd) => match cmd {
+                #(#resource_needs_api_arms)*
+            },
         });
 
         // Emit each group's Command enum as its own top-level item too.
@@ -1442,6 +1485,17 @@ fn generate_cli_file(manifest: &Manifest) -> Result<String> {
         }
 
         #(#group_enums)*
+
+        impl GroupCommand {
+            /// Whether the selected command talks to the API. main.rs resolves
+            /// the API URL and token only when it does, so `--generate-skeleton`
+            /// works before `waldur-cli login`.
+            pub fn needs_api(&self) -> bool {
+                match self {
+                    #(#group_needs_api_arms)*
+                }
+            }
+        }
 
         pub async fn dispatch(
             base_url: &str,
@@ -1691,6 +1745,103 @@ mod tests {
         .unwrap();
         assert!(!create.needs_context);
         assert!(!rendered(&create.args_struct).contains("uuid"));
+    }
+
+    // -- needs_api ----------------------------------------------------------
+
+    #[test]
+    fn needs_api_arm_for_create_update_provision_and_body_actions_only() {
+        let resource = resource("thing", &[], Some(OrderConfig { offering_type: None }));
+        let ident = format_ident!("ThingCommand");
+        let skeletons: HashMap<String, String> = [
+            ("SomeRequest".to_string(), "{}".to_string()),
+            ("thing".to_string(), "{}".to_string()),
+        ]
+        .into();
+        let arm = |e: &EmittedVerb| rendered(&e.offline_arm);
+
+        let create_op = op("/api/things/", "post", None);
+        let create =
+            emit_body_verb("create", &resource, "Thing", &ident, &create_op, "things_create", &skeletons, &skeletons)
+                .unwrap();
+        assert_eq!(arm(&create), "ThingCommand :: Create (args) => args . generate_skeleton . is_none () ,");
+
+        let order = emit_order_verbs(&resource, "Thing", &ident, &skeletons).unwrap();
+        assert_eq!(arm(&order), "ThingCommand :: Provision (args) => args . generate_skeleton . is_none () ,");
+
+        let change = action("change_flavor", "/api/things/{uuid}/change_flavor/", "post", Some("SomeRequest"));
+        let body_action = emit_action_verb(&resource, "Thing", &ident, &change, &skeletons, &skeletons).unwrap();
+        assert_eq!(
+            arm(&body_action),
+            "ThingCommand :: ChangeFlavor (args) => args . generate_skeleton . is_none () ,"
+        );
+
+        let start = action("start", "/api/things/{uuid}/start/", "post", None);
+        let bodyless = emit_action_verb(&resource, "Thing", &ident, &start, &skeletons, &skeletons).unwrap();
+        assert!(bodyless.offline_arm.is_empty(), "a bodyless action has no --generate-skeleton");
+
+        let get_op = op("/api/things/{uuid}/", "get", Some("uuid"));
+        let get = emit_get_verb(&resource, "Thing", &ident, &get_op, "things_get").unwrap();
+        assert!(get.offline_arm.is_empty());
+    }
+
+    fn module_source(resource: &Resource, operations: &HashMap<String, ExtractedOperation>) -> String {
+        let empty_map: HashMap<String, Vec<String>> = HashMap::new();
+        let skeletons: HashMap<String, String> = [("SomeRequest".to_string(), "{}".to_string())].into();
+        let order_skeletons: HashMap<String, String> = HashMap::new();
+        let actions: HashMap<String, Vec<ExtractedAction>> = HashMap::new();
+        rendered(
+            &generate_resource_module(
+                resource,
+                operations,
+                &empty_map,
+                &empty_map,
+                &skeletons,
+                &skeletons,
+                &order_skeletons,
+                &actions,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn generate_resource_module_needs_api_matches_on_skeleton_verbs() {
+        let resource = resource("thing", &[("get", "things_get"), ("create", "things_create")], None);
+        let mut operations = HashMap::new();
+        operations.insert("things_get".to_string(), op("/api/things/{uuid}/", "get", Some("uuid")));
+        operations.insert("things_create".to_string(), op("/api/things/", "post", None));
+
+        let source = module_source(&resource, &operations);
+        assert!(source.contains("impl ThingCommand { # [doc"));
+        assert!(source.contains(
+            "pub fn needs_api (& self) -> bool { match self { ThingCommand :: Create (args) => args . generate_skeleton . is_none () , _ => true , } }"
+        ));
+    }
+
+    #[test]
+    fn generate_resource_module_read_only_resource_always_needs_api() {
+        let resource = resource("thing", &[("get", "things_get")], None);
+        let mut operations = HashMap::new();
+        operations.insert("things_get".to_string(), op("/api/things/{uuid}/", "get", Some("uuid")));
+
+        // No match with a lone `_` arm, which clippy would flag.
+        assert!(module_source(&resource, &operations).contains("pub fn needs_api (& self) -> bool { true }"));
+    }
+
+    #[test]
+    fn generate_cli_file_delegates_needs_api_to_each_resource() {
+        let manifest = Manifest {
+            group: vec![crate::manifest::Group {
+                name: "things".to_string(),
+                about: "Things".to_string(),
+                resource: vec![resource("thing", &[], None)],
+            }],
+        };
+        let source = generate_cli_file(&manifest).unwrap();
+        assert!(source.contains("impl GroupCommand {"));
+        assert!(source.contains("pub fn needs_api(&self) -> bool {"));
+        assert!(source.contains("ThingsCommand::Thing(cmd) => cmd.needs_api(),"));
     }
 
     #[test]
