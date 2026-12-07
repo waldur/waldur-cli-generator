@@ -187,10 +187,10 @@ about = "Manage OpenStack resources"
     operation_prefix = "openstack_floating_ips"
     exclude = ["create", "update"]
     [group.resource.actions]
-    # Scoped to bodyless POST actions only (see the instance resource's
-    # actions comment above for the rationale); body-having actions
-    # (attach_to_port/set_erred/update_description) are excluded for now.
-    exclude = ["pull", "attach_to_port", "set_erred", "update_description"]
+    # attach_to_port pairs with detach_from_port, so a floating IP can be
+    # moved from one instance's port to another's. set_erred is a
+    # staff-only state override; update_description isn't needed yet.
+    exclude = ["pull", "set_erred", "update_description"]
 
   # No PUT/PATCH: a router is changed only through its actions (interfaces,
   # external gateway, static routes).
