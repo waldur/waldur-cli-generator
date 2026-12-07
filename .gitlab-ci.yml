@@ -68,7 +68,11 @@ Generate CLI:
     # involved at all.
     - cargo run --release -- waldur-openapi-schema.yaml ../waldur-cli
     - cd ../waldur-cli
+    # Everything the generator writes, so waldur-cli's main never holds a
+    # schema.rs or reference page from an older schema than its commands.
+    # -A stages deletions too: docs/reference/ is rewritten from scratch,
+    # and a page for a command that went away must go with it.
     - |
-      git add src/commands src/cli.rs
+      git add -A src/commands src/cli.rs src/schema.rs docs/reference
       git diff --cached --quiet && echo "No changes" || git commit -m "chore: regenerate CLI command surface from OpenAPI schema"
     - git push origin HEAD:main || echo "main already up to date in waldur-cli"
