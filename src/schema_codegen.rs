@@ -150,6 +150,11 @@ pub fn build_schema_json(
                                 "description": format!("{} of the resource", param_name)
                             }));
                         }
+                        params.push(json!({
+                            "name": "--jmespath",
+                            "type": "string",
+                            "description": "JMESPath expression for client-side output reshaping"
+                        }));
                     }
                     "create" | "update" => {
                         if *verb == "update" {
@@ -722,10 +727,15 @@ mod tests {
         assert!(param_names.contains(&"--format"));
         assert_eq!(list["output"]["default_columns"], json!(["uuid", "name"]));
 
-        // get: positional uuid, required.
+        // get: positional uuid, required, plus --jmespath.
         let get = find(&["team", "customer", "get"]).expect("get command present");
         assert_eq!(get["parameters"][0]["name"], json!("uuid"));
         assert_eq!(get["parameters"][0]["required"], json!(true));
+        assert!(get["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == json!("--jmespath")));
 
         // create: request skeleton embedded from the schema-name lookup.
         let create = find(&["team", "customer", "create"]).expect("create command present");
