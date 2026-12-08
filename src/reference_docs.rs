@@ -204,10 +204,22 @@ fn get_page(group: &str, resource: &Resource, op: &ExtractedOperation) -> Refere
                 .into(),
         ));
     }
+    rows.push((
+        "--jmespath EXPR".into(),
+        "string".into(),
+        "Reshape the fetched object client-side (https://jmespath.org), e.g. `name` (printed bare) or `{name: name, uuid: uuid}`.".into(),
+    ));
     rows.push(("--format FORMAT".into(), "string".into(), "table, json, tsv, toon, or ndjson.".into()));
     md += &options_table(&rows);
 
     md += &format!("\n## Examples\n\n```bash\n{cmd} <uuid> --format json\n```\n");
+    let (col1, col2) = (
+        resource.columns.first().map(String::as_str).unwrap_or("uuid"),
+        resource.columns.get(1).map(String::as_str).unwrap_or("name"),
+    );
+    md += &format!(
+        "\nPick just the fields you need, client-side:\n\n```bash\n{cmd} <uuid> --jmespath '{{{col1}: {col1}, {col2}: {col2}}}' --format json\n```\n"
+    );
     if resource.web.is_some() {
         md += &format!("\nOpen it in the browser instead:\n\n```bash\n{cmd} <uuid> --web\n```\n");
     }
@@ -708,6 +720,19 @@ mod tests {
     fn pick_example_filter_none_when_no_filters_at_all() {
         let op = op_with_params(vec![]);
         assert_eq!(pick_example_filter(&op), None);
+    }
+
+    #[test]
+    fn get_page_documents_jmespath_with_an_example() {
+        let resource = resource("floating-ip", &["uuid", "address", "state"]);
+        let mut op = op_with_params(vec![]);
+        op.path_param = Some("uuid".to_string());
+        let rendered = get_page("openstack", &resource, &op).content;
+        assert!(rendered.contains("| `--jmespath EXPR` | string |"));
+        assert!(rendered.contains("e.g. `name` (printed bare) or `{name: name, uuid: uuid}`"));
+        assert!(rendered.contains(
+            "waldur-cli openstack floating-ip get <uuid> --jmespath '{uuid: uuid, address: address}' --format json"
+        ));
     }
 
     // -- wait_page: never conditions the example on the resource's own uuid

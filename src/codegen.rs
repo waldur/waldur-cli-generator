@@ -526,11 +526,33 @@ fn emit_get_verb(
         None => (quote! {}, quote! {}, false),
     };
 
+    // Same flag, same evaluation (crate::query::apply) and same rendering
+    // as list's --jmespath, so a recipe can shape a single object the way
+    // it shapes a list. --web opens the browser and prints nothing, so an
+    // expression alongside it would be silently ignored: reject the pair.
+    let jmespath_attr = if resource.web.is_some() {
+        quote! { #[arg(long, conflicts_with = "web")] }
+    } else {
+        quote! { #[arg(long)] }
+    };
+    field_defs.push(quote! {
+        /// Reshape/narrow the fetched object with a JMESPath expression
+        /// (https://jmespath.org), client-side -- e.g. name (printed
+        /// bare) or {name: name, uuid: uuid}. Applied after fetching,
+        /// before rendering in --format.
+        #jmespath_attr
+        pub jmespath: Option<String>,
+    });
+
     let arm = quote! {
         #resource_enum_ident::Get(args) => {
             let path = #path_expr;
             let result = crate::http::call_one(base_url, token, #method_expr, &path, None).await?;
             #web_stmt
+            let result = match &args.jmespath {
+                Some(expr) => crate::query::apply(result, expr)?,
+                None => result,
+            };
             crate::output::print_result(&result, COLUMNS, format)?;
         }
     };
@@ -1648,6 +1670,46 @@ mod tests {
         assert!(arm.contains("result . get (\"marketplace_resource_uuid\")"));
         assert!(arm.contains("response has no"));
         assert!(emitted.needs_context, "unwrapping the response field needs Context in scope");
+    }
+
+    #[test]
+    fn emit_get_verb_applies_jmespath_before_rendering() {
+        let resource = resource("thing", &[("get", "things_get")], None);
+        let op = op("/api/things/{uuid}/", "get", Some("uuid"));
+        let ident = format_ident!("ThingCommand");
+        let emitted = emit_get_verb(&resource, "Thing", &ident, &op, "things_get").unwrap();
+
+        let args = rendered(&emitted.args_struct);
+        assert!(args.contains("pub jmespath : Option < String >"));
+        assert!(
+            args.contains("e.g. name (printed"),
+            "help offers a single field, which table/tsv print bare"
+        );
+        assert!(!args.contains("conflicts_with"), "nothing to conflict with without --web");
+        let arm = rendered(&emitted.arm);
+        let apply = arm
+            .find("crate :: query :: apply (result , expr)")
+            .expect("arm applies --jmespath");
+        let print = arm.find("print_result").unwrap();
+        assert!(apply < print, "the expression reshapes the object before it is rendered");
+    }
+
+    #[test]
+    fn emit_get_verb_jmespath_conflicts_with_web() {
+        let mut resource = resource("thing", &[("get", "things_get")], None);
+        resource.web = Some(WebConfig {
+            path: "/resource-details/{uuid}".to_string(),
+            uuid_field: Some("marketplace_resource_uuid".to_string()),
+        });
+        let op = op("/api/things/{uuid}/", "get", Some("uuid"));
+        let ident = format_ident!("ThingCommand");
+        let emitted = emit_get_verb(&resource, "Thing", &ident, &op, "things_get").unwrap();
+
+        assert!(rendered(&emitted.args_struct).contains("conflicts_with = \"web\""));
+        let arm = rendered(&emitted.arm);
+        let web_lookup = arm.find("result . get (\"marketplace_resource_uuid\")").unwrap();
+        let apply = arm.find("crate :: query :: apply").unwrap();
+        assert!(web_lookup < apply, "--web reads the unreshaped response");
     }
 
     #[test]
