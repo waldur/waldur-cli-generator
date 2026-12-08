@@ -391,8 +391,9 @@ fn emit_list_verb(
         let mut query_params: Vec<(String, String)> = crate::filter::parse_filters(&args.filter, FILTER_SPEC)?;
         #project_inject
         #order_inject
-        // Table always narrows the server fetch to its own display columns
-        // (there's never a reason to fetch more than what it shows);
+        // Table narrows the server fetch to its own display columns, as it
+        // shows nothing else -- unless a --jmespath expression is given,
+        // which may read any field and so needs the complete object;
         // json/toon/tsv fetch the complete object by default, but --fields
         // narrows any format that asks for it.
         match &args.fields {
@@ -402,7 +403,7 @@ fn emit_list_verb(
                 }
             }
             None => {
-                if matches!(format, crate::output::OutputFormat::Table) {
+                if matches!(format, crate::output::OutputFormat::Table) && args.jmespath.is_none() {
                     for f in COLUMNS {
                         query_params.push(("field".to_string(), (*f).to_string()));
                     }
@@ -1657,6 +1658,27 @@ mod tests {
         let ident = format_ident!("ThingCommand");
         let err = emit_get_verb(&resource, "Thing", &ident, &op, "things_get").unwrap_err();
         assert!(err.to_string().contains("query parameter"));
+    }
+
+    #[test]
+    fn emit_list_verb_table_fetches_whole_objects_for_jmespath() {
+        let resource = resource("thing", &[("list", "things_list")], None);
+        let op = op("/api/things/", "list", None);
+        let ident = format_ident!("ThingCommand");
+        let empty: HashMap<String, Vec<String>> = HashMap::new();
+
+        let emitted =
+            emit_list_verb(&resource, "Thing", &ident, &op, "things_list", false, &empty, &empty).unwrap();
+
+        // Table narrows the fetch to COLUMNS only without --jmespath; an
+        // expression may read any field. --fields still narrows every format.
+        let arm = rendered(&emitted.arm);
+        assert!(arm.contains(
+            "matches ! (format , crate :: output :: OutputFormat :: Table) && args . jmespath . is_none ()"
+        ));
+        let fields = arm.find("Some (fields) =>").expect("--fields narrows the fetch");
+        let narrow = arm.find("args . jmespath . is_none ()").unwrap();
+        assert!(fields < narrow, "--fields is honoured regardless of --jmespath");
     }
 
     // -- emit_list_verb's --order flag ------------------------------------
