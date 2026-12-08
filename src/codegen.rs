@@ -536,9 +536,9 @@ fn emit_get_verb(
     };
     field_defs.push(quote! {
         /// Reshape/narrow the fetched object with a JMESPath expression
-        /// (https://jmespath.org), client-side -- e.g. name or
-        /// {name: name, uuid: uuid}. Applied after fetching,
-        /// before rendering in --format.
+        /// (https://jmespath.org), client-side -- e.g.
+        /// {name: name, uuid: uuid}; use --format json for a single
+        /// value. Applied after fetching, before rendering in --format.
         #jmespath_attr
         pub jmespath: Option<String>,
     });
@@ -1680,6 +1680,10 @@ mod tests {
 
         let args = rendered(&emitted.args_struct);
         assert!(args.contains("pub jmespath : Option < String >"));
+        assert!(
+            args.contains("use --format json for a single"),
+            "help doesn't advertise a bare value with the default table format"
+        );
         assert!(!args.contains("conflicts_with"), "nothing to conflict with without --web");
         let arm = rendered(&emitted.arm);
         let apply = arm

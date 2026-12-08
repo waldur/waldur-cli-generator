@@ -207,7 +207,7 @@ fn get_page(group: &str, resource: &Resource, op: &ExtractedOperation) -> Refere
     rows.push((
         "--jmespath EXPR".into(),
         "string".into(),
-        "Reshape the fetched object client-side (https://jmespath.org).".into(),
+        "Reshape the fetched object client-side (https://jmespath.org), e.g. `{name: name, uuid: uuid}`; use `--format json` for a single value.".into(),
     ));
     rows.push(("--format FORMAT".into(), "string".into(), "table, json, tsv, toon, or ndjson.".into()));
     md += &options_table(&rows);
@@ -729,6 +729,7 @@ mod tests {
         op.path_param = Some("uuid".to_string());
         let rendered = get_page("openstack", &resource, &op).content;
         assert!(rendered.contains("| `--jmespath EXPR` | string |"));
+        assert!(rendered.contains("use `--format json` for a single value"));
         assert!(rendered.contains(
             "waldur-cli openstack floating-ip get <uuid> --jmespath '{uuid: uuid, address: address}' --format json"
         ));
